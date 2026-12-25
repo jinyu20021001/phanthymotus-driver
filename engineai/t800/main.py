@@ -142,7 +142,7 @@ class T800DeviceBundle:
     _MOTION_OUTPUT_TOOLS = frozenset({
         "loco", "safe_motion_mode", "dance", "joint_plan", "gesture",
         "joint_override", "joint_bridge", "virtual_gamepad", "gait",
-        "motion_recorder", "head", "head_servo", "speaker", "teleop_control",
+        "motion_recorder", "head", "head_servo", "arm_servo", "speaker", "teleop_control",
     })
     _STOP_ACTIONS = frozenset({
         "stop", "stop_move",
@@ -316,6 +316,20 @@ class T800DeviceBundle:
         # Stream-shaped cards an explicit motion command pauses first (see
         # `_pause_streams_for`). Same rule as unitree/r1 loco -> loco_servo.
         self._streaming_servos = {}
+        if plugins.get("arm_servo", {}).get("enabled", False):
+            from arm_servo import ArmServoPlugin
+
+            instance = ArmServoPlugin(
+                config, namespace, ros2, state, motion_interrupt_group,
+                planner=instances.get("joint_plan"),
+                dance=instances.get("dance"),
+                on_activity=lambda entry: self._report_servo_activity("arm_servo", entry),
+            )
+            motion_interrupt_group.register("arm_servo", instance.halt, instance.motion_active)
+            instances["arm_servo"] = instance
+            self._streaming_servos["arm_servo"] = instance
+            self._plugins.append(instance)
+
         if plugins.get("head_servo", {}).get("enabled", False):
             from head_servo import HeadServoPlugin, head_conflict
 
@@ -376,7 +390,7 @@ class T800DeviceBundle:
                     for key in (
                         "locomotion", "joint_override", "joint_bridge",
                         "virtual_gamepad", "gesture", "motion_recorder", "head",
-                        "head_servo", "speaker", "teleop_control",
+                        "head_servo", "arm_servo", "speaker", "teleop_control",
                     )
                     if key in instances
                 ]
@@ -578,6 +592,9 @@ class T800DeviceBundle:
                 servo.pause_for_explicit_command(f"{tool_name}.{action}")
 
     def _report_head_servo_activity(self, entry: dict) -> None:
+        self._report_servo_activity("head_servo", entry)
+
+    def _report_servo_activity(self, name: str, entry: dict) -> None:
         motion_events = getattr(self, "_motion_events", None)
         if motion_events is None:
             return
@@ -595,9 +612,9 @@ class T800DeviceBundle:
             if event in ("watchdog_hold", "paused")
             else "transition"
         )
-        summary = f"head_servo {event}" + (f": {reason}" if reason else "")
+        summary = f"{name} {event}" + (f": {reason}" if reason else "")
         motion_events.record_event(
-            source_tool="head_servo",
+            source_tool=name,
             event_type=event,
             severity=severity,
             phase=phase,

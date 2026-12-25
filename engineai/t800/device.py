@@ -2045,6 +2045,7 @@ class MotionEventsPlugin:
         "gesture",
         "head",
         "head_servo",
+        "arm_servo",
         "joint_override",
         "joint_bridge",
         "motor_power",

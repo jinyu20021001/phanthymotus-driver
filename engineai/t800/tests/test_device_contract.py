@@ -130,6 +130,7 @@ class FakeNode:
     def create_publisher(self, message_type, topic, qos):
         publisher = FakePublisher()
         publisher.topic = topic
+        publisher.qos = qos
         self.publishers.append(publisher)
         return publisher
 
@@ -194,7 +195,7 @@ def install_ros_stubs():
     rclpy_qos.QoSProfile = lambda **kwargs: types.SimpleNamespace(**kwargs)
     rclpy_qos.ReliabilityPolicy = types.SimpleNamespace(BEST_EFFORT=1, RELIABLE=2)
     rclpy_qos.HistoryPolicy = types.SimpleNamespace(KEEP_LAST=1)
-    rclpy_qos.DurabilityPolicy = types.SimpleNamespace(VOLATILE=1)
+    rclpy_qos.DurabilityPolicy = types.SimpleNamespace(VOLATILE=1, TRANSIENT_LOCAL=2)
     sys.modules["rclpy.node"] = rclpy_node
     sys.modules["rclpy.qos"] = rclpy_qos
     groups = types.ModuleType("rclpy.callback_groups")

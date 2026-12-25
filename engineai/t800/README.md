@@ -41,6 +41,7 @@ Domain 69；Agent Core 数据流使用 Domain 42。驱动兼容两种部署方�
 | `joint_plan` | actuator | 索引/名称关节轨迹、头部/单臂姿态、当前位置保持、取消、复位和预置动作 |
 | `motion_recorder` | actuator | 按指定采样率录制关节轨迹，手动/定时停止均自动落盘，并支持管理与回放 |
 | `teleop_control` | actuator | 接收 PICO 双手输入，预览双臂姿态或在满足条件时控制 J13–J22 |
+| `arm_servo` | actuator | 接收双臂 10 维绝对关节角流，返回同序实测值，默认空跑 |
 | `head` | actuator | 头部语义控制：点头、摇头、预设视线与 rotate_to 绝对角度 |
 | `head_servo` | actuator | `motus.control/1` 头部连续角速度伺服：接收 `navi` 头部端口（`head_cmd`）的 `twist` 速度流驱动 J23/J24 跟踪目标（需 `lower_body_balance`，默认 `dry_run=true`；明确的运动指令会先暂停它） |
 | `joint_plan_state` | sensor | 规划 request id、状态和进度 |
@@ -105,6 +106,64 @@ Gesture/Head 的 planner cancel 无论发布
 成功还是重试，都会保留 request-id 门禁直到 planner 反馈 `IDLE`；发布失败
 可再次调用 `stop_gesture` 重试。interrupt/stop 路径不会因
 `reset_after=true` 启动一个未纳入 ACP 的新复位动作。
+
+### 双臂连续关节位置控制 arm_servo
+
+#### 接入 ActuCore 通用 IK
+
+画布接线为 `T800 joints (sensor/skeleton) → ik → (control/joint) T800 arm_servo`。
+IK 使用全身实测关节流按名称对齐。下文的十维 `state/joint` 供 VLA 等策略使用。
+驱动启动时即在 Core 域 `/{namespace}/arm_servo/urdf` 发布随包的
+`resource/serial_t800.urdf`（String，RELIABLE、TRANSIENT_LOCAL、深度 1），
+不占用双臂。用 `info` 确认 `urdf_published=true` 和描述符的 `urdf_topic`。
+模型来源见 [SOURCE.md](resource/SOURCE.md)，实机使用前须核对机型与末端附件。
+
+保留 IK 的 `base_link`、`tip_link`、`arm_group` 为空，自动选择左右臂。
+基准为双肩共同的 `LINK_WAIST_YAW`，随 J12 转动。目标单位为米，
+末端分别为 `LINK_WRIST_END_L`、`LINK_WRIST_END_R`，未附加手指或工具偏移。
+每臂只有 5 个自由度，建议先用 `get_pose` 检查当前腕端，再用 `move_to`
+的三维 `pose` 做小范围位置测试。单臂指定 `arm_l` 或 `arm_r`，双臂用 `arms`
+同时给出两个目标。任意位置与姿态组合不保证可达。IK 的自碰撞检查不覆盖外部障碍。
+
+默认空跑时 `preview` 不会写回实测值。若一段动作结束后断流进入 `paused`，
+下一段动作前先 `resume`，再下发新的 IK 目标。
+
+#### 指令与反馈
+
+1. 连接一路 `control/joint` 到卡片。画布通过 `input_topic` 或单元素 `input_topics`
+   指定话题。将 `/{namespace}/arm_servo/state` 的 `state/joint` 端口接到上游本体观测。
+   在 Core 域使用 `std_msgs/String` JSON，BEST_EFFORT、深度 1。启动后有新鲜反馈即可输出，
+   无需先发命令。原有骨架流 `state/joints` 保持独立。
+2. `start` 和 `info` 返回 `control_interface` 描述符。输入帧须有
+   `schema=motus.control/1`、`mode=joint_position`、`dof=10`、`values`、`source`、
+   递增的 `seq`、Unix 毫秒 `stamp_ms` 和 `obs_stamp_ms`、正数 `ttl_ms`（最大 500），
+   可指定 `priority`。按 J13–J17 左臂、J18–J22 右臂排列，每侧依次为肩 pitch、roll、yaw
+   和肘 pitch、yaw，均为绝对角度 rad。输出 `kind=joint_state`，`joint_names` 和
+   `values` 同序，时间戳取自驱动收到该关节样本的时刻。
+3. 默认 `dry_run: true`，可查看 `info.preview`，不创建硬件发布器。真机配置须在现场
+   确认后显式改为 `dry_run: false`，此时 `start` 和 `resume` 均要求 `confirm=true`。
+   需要 lower_body_balance、新鲜的双臂反馈、正常电源及电机状态、无冲突输出。
+   启动后即保留控制权，首帧从实测位置限步接管。仅对 J13–J22 发 JointOverrideCommand。
+4. 默认期望输入 30 Hz，执行 100 Hz，限速 0.5 rad/s，跟踪偏差上限 0.08 rad，
+   权重在 0.5 s 内渐入。这些参数尚需现场验证。TTL、观测寿命（300 ms）或看门狗
+   （200 ms）先到期时撤销旧目标。健康时以实测位置短时保持，默认再过 200 ms 释放并暂停。
+   关节反馈过期（200 ms）、故障、模式变化、暂停、中断及显式运动抢占会触发释放。
+   释放失败时保留占用并重试，确认释放后可再次 stop 完成清理。
+5. `pause` 保留订阅，`resume` 重新检查并等待新帧，`stop` 结束会话。
+   释放后姿态由固件决定。`info.target` 为准入目标，`last_published` 表示发布调用成功，
+   `actual` 为实测值。发布成功不能证明已到位。
+
+本地回归可从 Driver 根目录运行
+`python -m pytest engineai/t800/tests/test_arm_servo.py -q`。测试使用模拟 ROS 和反馈，不连接设备。
+
+如需复现 [phanthymotus#544](https://github.com/4paradigm/phanthymotus/pull/544)
+联调，将该仓库根目录（测试提交 `9f5de534`）加入 `PYTHONPATH`，运行
+`python -m pytest engineai/t800/tests/test_arm_servo_ik.py -q`。未提供 ActuCore 时跳过。
+该测试模拟 ROS 传输和关节反馈，使用真实 IK 求解、碰撞预检和 ControlSink，
+覆盖左右单臂、双臂同步、未选臂保持及不可达目标拒绝。误差断言比较空跑关节角
+正解与测试目标，不能代表实机定位精度。
+
+### 头部连续角速度控制 head_servo
 
 `head_servo` 接收 `motus.control/1` `twist`（`control/head_velocity`，6-DOF）头部角速度流。
 `start` 默认订阅 `/actucore/navi/head_cmd`，即 ActuCore `navi` 的 port 2（头部端口，

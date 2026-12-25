@@ -101,6 +101,18 @@ plugins:
       right: {pitch_rad: 0.0, yaw_rad: -0.6}
       up: {pitch_rad: -0.3, yaw_rad: 0.0}
       down: {pitch_rad: 0.3, yaw_rad: 0.0}
+  arm_servo:
+    enabled: true
+    dry_run: true
+    expected_hz: 30
+    control_rate_hz: 100
+    watchdog_ms: 200
+    max_obs_age_ms: 300
+    feedback_timeout_ms: 200
+    hold_ms: 200
+    max_speed_rad_s: 0.5
+    max_lead_rad: 0.08
+    takeover_s: 0.5
   head_servo:
     enabled: true
     # Live output needs dry_run=false plus confirm=true on start/resume.
